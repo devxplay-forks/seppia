@@ -1725,6 +1725,21 @@ int validate_wgemm_8bit_grid(const void* codes, const void* scales, const void* 
     return plan_wgemm_grid<k_mode, false>(tokens, work, tr, tag);
 }
 
+template <int kH, int kI, int kF, WgemmMode k_mode, int k_k, int k_tm, bool k_softcap>
+void launch_wgemm_fp8_case(int grid, int k_val, cudaStream_t stream,
+                           const Wgemm8BitArgs<uint8_t>& g) {
+    const int smem =
+        k_k > 0 ? WgemmFp8Cfg<kF, k_k, k_tm>::k_smem_bytes : wgemm_fp8_smem_bytes(kF, k_val, k_tm);
+    launch_dyn_smem(wgemm_fp8_kernel<kH, kI, kF, k_mode, k_k, k_tm, k_softcap>,
+                    grid, smem, stream, g);
+}
+
+template <int kH, int kI, int k_k, int k_tm, WgemmMode k_mode, bool k_softcap>
+void launch_wgemm_int8_case(int grid, cudaStream_t stream, const Wgemm8BitArgs<int8_t>& g) {
+    launch_dyn_smem(wgemm_int8_nvfp4_kernel<kH, kI, k_mode, k_k, k_tm, k_softcap>,
+                    grid, WgemmInt8Cfg<k_k, k_tm>::k_smem_bytes, stream, g);
+}
+
 template <int kH, int kI, WgemmMode k_mode, bool k_softcap>
 void run_wgemm_fp8(const void* codes, const void* scales, const float* factors,
                    ExpertFormat fmt, GateUpLayout layout, const uint8_t* a_fp8,
@@ -1749,16 +1764,23 @@ void run_wgemm_fp8(const void* codes, const void* scales, const float* factors,
                                    work.shape.hidden,
                                    work.shape.inter,
                                    k_val};
-    dispatch_bool(fmt == ExpertFormat::nvfp4, [&](auto nvfp4_c) {
-        dispatch_bool(tr == 32, [&](auto tr32_c) {
-            constexpr int k_f = std::decay_t<decltype(nvfp4_c)>::value ? k_fmt_nvfp4 : k_fmt_mxfp8;
-            constexpr int k_tm = std::decay_t<decltype(tr32_c)>::value ? 32 : 128;
-            const int smem =
-                k_k > 0 ? WgemmFp8Cfg<k_f, k_k, k_tm>::k_smem_bytes : wgemm_fp8_smem_bytes(k_f, k_val, k_tm);
-            launch_dyn_smem(wgemm_fp8_kernel<kH, kI, k_f, k_mode, k_k, k_tm, k_softcap>,
-                            grid, smem, stream, g);
-        });
-    });
+    if (fmt == ExpertFormat::nvfp4) {
+        if (tr == 32) {
+            launch_wgemm_fp8_case<kH, kI, k_fmt_nvfp4, k_mode, k_k, 32, k_softcap>(
+                grid, k_val, stream, g);
+        } else {
+            launch_wgemm_fp8_case<kH, kI, k_fmt_nvfp4, k_mode, k_k, 128, k_softcap>(
+                grid, k_val, stream, g);
+        }
+    } else {
+        if (tr == 32) {
+            launch_wgemm_fp8_case<kH, kI, k_fmt_mxfp8, k_mode, k_k, 32, k_softcap>(
+                grid, k_val, stream, g);
+        } else {
+            launch_wgemm_fp8_case<kH, kI, k_fmt_mxfp8, k_mode, k_k, 128, k_softcap>(
+                grid, k_val, stream, g);
+        }
+    }
 }
 
 template <int kH, int kI, WgemmMode k_mode, bool k_softcap>
@@ -1786,11 +1808,11 @@ void run_wgemm_int8(const void* codes, const void* scales, const float* factors,
                                   work.shape.hidden,
                                   work.shape.inter,
                                   k_val};
-    dispatch_bool(tr == 32, [&](auto tr32_c) {
-        constexpr int k_tm = std::decay_t<decltype(tr32_c)>::value ? 32 : 128;
-        launch_dyn_smem(wgemm_int8_nvfp4_kernel<kH, kI, k_mode, k_k, k_tm, k_softcap>,
-                        grid, WgemmInt8Cfg<k_k, k_tm>::k_smem_bytes, stream, g);
-    });
+    if (tr == 32) {
+        launch_wgemm_int8_case<kH, kI, k_k, 32, k_mode, k_softcap>(grid, stream, g);
+    } else {
+        launch_wgemm_int8_case<kH, kI, k_k, 128, k_mode, k_softcap>(grid, stream, g);
+    }
 }
 
 template <bool k_is_fp8>

@@ -60,17 +60,61 @@ class Loader {
           heap_(heap),
           stream_(stream),
           qcache_(qcache),
-          is_gguf_(bundle.container() == weights::Container::gguf) {}
+          is_gguf_(bundle.container() == weights::Container::gguf),
+          is_rewrite_gguf_(is_gguf_ && bundle.contains("blk.0.attn_sink_proj.weight")) {}
 
     std::span<const QuantizedRecord> quantized() const noexcept { return quantized_; }
 
     bool is_gguf() const noexcept { return is_gguf_; }
+    bool is_rewrite_gguf() const noexcept { return is_rewrite_gguf_; }
     const checkpoint::Bundle& bundle() const noexcept { return bundle_; }
     cuda::Heap& heap() noexcept { return heap_; }
     Stream stream() const noexcept { return stream_; }
 
+    static std::string rewrite_gguf_name(TensorRole role, int layer) {
+        if (role == TensorRole::final_query) return "output_res_query.weight";
+        if (layer >= 0) {
+            const std::string p = "blk." + std::to_string(layer) + ".";
+            switch (role) {
+                case TensorRole::q_input_norm: return p + "attn_q_inp_norm.weight";
+                case TensorRole::k_input_norm: return p + "attn_k_inp_norm.weight";
+                case TensorRole::v_input_norm: return p + "attn_v_inp_norm.weight";
+                case TensorRole::attn_wsink: return p + "attn_sink_proj.weight";
+                case TensorRole::attn_wk_dyn: return p + "attn_k_conv_proj.weight";
+                case TensorRole::attn_wv_dyn: return p + "attn_v_conv_proj.weight";
+                case TensorRole::attn_q_scale: return p + "attn_q_clip.weight";
+                case TensorRole::attn_r_scale: return p + "attn_rel_clip.weight";
+                case TensorRole::attn_rel_proj: return p + "attn_rel_bias.weight";
+                case TensorRole::attn_k_sconv_static:
+                case TensorRole::attn_k_sconv_weight: return p + "attn_k_conv.weight";
+                case TensorRole::attn_v_sconv_static:
+                case TensorRole::attn_v_sconv_weight: return p + "attn_v_conv.weight";
+                case TensorRole::attn_sconv_weight: return p + "attn_post_conv.weight";
+                case TensorRole::mlp_sconv_weight: return p + "ffn_post_conv.weight";
+                case TensorRole::router_bias: return p + "exp_probs_b.bias";
+                case TensorRole::attn_res_query: return p + "attn_res_query.weight";
+                case TensorRole::mlp_res_query: return p + "ffn_res_query.weight";
+                case TensorRole::loop_attn_down: return p + "loop_q_ctrl_down.weight";
+                case TensorRole::loop_attn_forget: return p + "loop_q_ctrl_forget.weight";
+                case TensorRole::loop_attn_gain: return p + "loop_q_ctrl_gain.weight";
+                case TensorRole::loop_k_down: return p + "loop_k_ctrl_down.weight";
+                case TensorRole::loop_k_forget: return p + "loop_k_ctrl_forget.weight";
+                case TensorRole::loop_k_gain: return p + "loop_k_ctrl_gain.weight";
+                case TensorRole::loop_v_down: return p + "loop_v_ctrl_down.weight";
+                case TensorRole::loop_v_forget: return p + "loop_v_ctrl_forget.weight";
+                case TensorRole::loop_v_gain: return p + "loop_v_ctrl_gain.weight";
+                case TensorRole::loop_mlp_down: return p + "loop_ffn_ctrl_down.weight";
+                case TensorRole::loop_mlp_forget: return p + "loop_ffn_ctrl_forget.weight";
+                case TensorRole::loop_mlp_gain: return p + "loop_ffn_ctrl_gain.weight";
+                default: break;
+            }
+        }
+        return gguf_name(role, layer);
+    }
+
     std::string tensor_name(TensorRole role, int layer = -1) const {
-        return is_gguf_ ? gguf_name(role, layer) : safetensors_name(role, layer);
+        if (!is_gguf_) return safetensors_name(role, layer);
+        return is_rewrite_gguf_ ? rewrite_gguf_name(role, layer) : gguf_name(role, layer);
     }
 
     const checkpoint::TensorInfo* find_role(TensorRole role, int layer = -1) const {
@@ -581,6 +625,7 @@ class Loader {
     Stream stream_ = nullptr;
     const qcache::Archive* qcache_ = nullptr;
     bool is_gguf_ = false;
+    bool is_rewrite_gguf_ = false;
     std::vector<cuda::UploadSlice> pending_;
     model::HostStage host_stage_;
     cuda::DeviceBuffer quant_stage_;
@@ -663,11 +708,44 @@ Layer load_layer_impl(Loader& ld, int l, const weights::Policy& policy) {
 
     layer.q_scale = ld.f32(TensorRole::attn_q_scale, l, k_q_heads * k_head_dim);
     layer.r_scale = ld.f32(TensorRole::attn_r_scale, l, k_q_heads * k_d_rel);
-    layer.rel_proj = ld.f32(TensorRole::attn_rel_proj, l, k_d_rel * k_rel_extent);
+    if (ld.is_rewrite_gguf()) {
+        const std::vector<float> rp = ld.host_f32(TensorRole::attn_rel_proj, l);
+        SEPPIA_CHECK(rp.size() == static_cast<std::size_t>(k_d_rel) * k_rel_extent,
+                     "weights: rel_proj size mismatch");
+        std::vector<float> tr(rp.size());
+        for (int e = 0; e < k_rel_extent; ++e) {
+            for (int r = 0; r < k_d_rel; ++r) {
+                tr[static_cast<std::size_t>(r) * k_rel_extent + e] =
+                    rp[static_cast<std::size_t>(e) * k_d_rel + r];
+            }
+        }
+        layer.rel_proj = ld.upload_f32(tr);
+    } else {
+        layer.rel_proj = ld.f32(TensorRole::attn_rel_proj, l, k_d_rel * k_rel_extent);
+    }
 
     if (layer.full) {
-        layer.k_static = ld.f32(TensorRole::attn_k_sconv_static, l, k_conv_k * k_kv_dim);
-        layer.v_static = ld.f32(TensorRole::attn_v_sconv_static, l, k_conv_k * k_kv_dim);
+        if (ld.is_rewrite_gguf()) {
+            const std::vector<float> kc = ld.host_f32(TensorRole::attn_k_sconv_static, l);
+            const std::vector<float> vc = ld.host_f32(TensorRole::attn_v_sconv_static, l);
+            SEPPIA_CHECK(kc.size() == static_cast<std::size_t>(k_conv_k) * k_kv_dim &&
+                             vc.size() == static_cast<std::size_t>(k_conv_k) * k_kv_dim,
+                         "weights: full sconv size mismatch");
+            std::vector<float> ks(kc.size()), vs(vc.size());
+            for (int ch = 0; ch < k_kv_dim; ++ch) {
+                for (int lag = 0; lag < k_conv_k; ++lag) {
+                    ks[static_cast<std::size_t>(lag) * k_kv_dim + ch] =
+                        kc[static_cast<std::size_t>(ch) * k_conv_k + (k_conv_k - 1 - lag)];
+                    vs[static_cast<std::size_t>(lag) * k_kv_dim + ch] =
+                        vc[static_cast<std::size_t>(ch) * k_conv_k + (k_conv_k - 1 - lag)];
+                }
+            }
+            layer.k_static = ld.upload_f32(ks);
+            layer.v_static = ld.upload_f32(vs);
+        } else {
+            layer.k_static = ld.f32(TensorRole::attn_k_sconv_static, l, k_conv_k * k_kv_dim);
+            layer.v_static = ld.f32(TensorRole::attn_v_sconv_static, l, k_conv_k * k_kv_dim);
+        }
     } else {
         layer.k_conv = ld.f32(TensorRole::attn_k_sconv_weight, l, k_kv_dim * k_conv_k);
         layer.v_conv = ld.f32(TensorRole::attn_v_sconv_weight, l, k_kv_dim * k_conv_k);
@@ -773,7 +851,19 @@ std::unique_ptr<Weights> load_weights(const std::filesystem::path& model_path,
                                   std::to_string(k_layers) + " label=weights");
     }
 
-    {
+    if (ld.is_rewrite_gguf()) {
+        constexpr std::size_t n = k_loop_end - k_loop_start;
+        std::vector<float> mq(n * 4 * k_hidden);
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::string mn = "blk." + std::to_string(k_loop_start + static_cast<int>(i)) +
+                                   ".loop_msg_query.weight";
+            const std::vector<float> row4 = ld.bundle().read_f32(mn);
+            SEPPIA_CHECK(row4.size() == 4 * static_cast<std::size_t>(k_hidden),
+                         "weights: loop_msg_query shape mismatch");
+            std::copy(row4.begin(), row4.end(), mq.begin() + i * 4 * k_hidden);
+        }
+        w->message_queries = ld.upload_f32(mq);
+    } else {
         const std::vector<float> q = ld.host_f32(TensorRole::loop_cross_pass_queries);
         const std::vector<float> kv = ld.host_f32(TensorRole::loop_cross_pass_kv_queries);
         const std::size_t n = q.size() / (2 * k_hidden);
