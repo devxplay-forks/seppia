@@ -15,8 +15,9 @@ namespace seppia::draft {
 
 inline constexpr int k_suffix_max_tokens = 7;
 inline constexpr int k_suffix_wide_max_tokens = 127;
-inline constexpr int k_suffix_aimd_min_tokens = 8;
-inline constexpr int k_suffix_aimd_init_tokens = 16;
+inline constexpr int k_suffix_wide_min_match_len = 16;
+inline constexpr int k_suffix_aimd_min_tokens = 16;
+inline constexpr int k_suffix_aimd_init_tokens = 24;
 inline constexpr int k_suffix_max_match = 64;
 inline constexpr int k_suffix_buckets = 65536;
 inline constexpr int k_suffix_max_probe = 64;
@@ -187,7 +188,10 @@ inline int lookup_wide_suffix(const SuffixIndex& suffix, const SuffixAimd& aimd,
     if (probe_cap < k_suffix_aimd_min_tokens) return 0;
     const SuffixWideMatch m =
         suffix.lookup_wide(out_tokens.first(static_cast<std::size_t>(probe_cap)));
-    if (!m.is_strong_wide(base_win) || m.count < k_suffix_aimd_min_tokens) return 0;
+    if (!m.is_strong_wide(base_win) || m.match_len < k_suffix_wide_min_match_len ||
+        m.count < k_suffix_aimd_min_tokens) {
+        return 0;
+    }
     const int eff_win =
         (!m.from_corpus && m.match_len >= 8 && m.count >= 32) ? fast_win : base_win;
     const int cap = std::min(probe_cap, std::min(max_tokens, eff_win));

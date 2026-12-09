@@ -640,16 +640,16 @@ void test_wide_lookup_tier1_and_tier2() {
 
 void test_suffix_aimd() {
     draft::SuffixAimd aimd;
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 16);
+    SEPPIA_TEST_EQ(aimd.window_tokens(), 24);
 
-    aimd.on_round(7, 7);
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 16);
+    aimd.on_round(15, 15);
+    SEPPIA_TEST_EQ(aimd.window_tokens(), 24);
 
-    aimd.on_round(16, 12);
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 32);
-    aimd.on_round(32, 32);
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 64);
-    aimd.on_round(64, 50);
+    aimd.on_round(24, 18);
+    SEPPIA_TEST_EQ(aimd.window_tokens(), 48);
+    aimd.on_round(48, 48);
+    SEPPIA_TEST_EQ(aimd.window_tokens(), 96);
+    aimd.on_round(96, 75);
     SEPPIA_TEST_EQ(aimd.window_tokens(), 127);
     aimd.on_round(127, 127);
     SEPPIA_TEST_EQ(aimd.window_tokens(), 127);
@@ -662,45 +662,52 @@ void test_suffix_aimd() {
     aimd.on_round(63, 10);
     SEPPIA_TEST_EQ(aimd.window_tokens(), 31);
     aimd.on_round(31, 0);
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 15);
-    aimd.on_round(15, 0);
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 8);
-    aimd.on_round(8, 0);
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 8);
-
-    aimd.on_round(16, -5);
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 8);
-    aimd.on_round(16, 100);
     SEPPIA_TEST_EQ(aimd.window_tokens(), 16);
+    aimd.on_round(16, 0);
+    SEPPIA_TEST_EQ(aimd.window_tokens(), 16);
+
+    aimd.on_round(24, -5);
+    SEPPIA_TEST_EQ(aimd.window_tokens(), 16);
+    aimd.on_round(24, 100);
+    SEPPIA_TEST_EQ(aimd.window_tokens(), 32);
 
     aimd.reset();
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 16);
+    SEPPIA_TEST_EQ(aimd.window_tokens(), 24);
 
     SEPPIA_TEST_EQ(draft::wide_max_tokens(false, 4), draft::k_suffix_wide_max_tokens);
     SEPPIA_TEST_EQ(draft::wide_max_tokens(true, 4), 4);
     SEPPIA_TEST_EQ(draft::wide_max_tokens(true, 24), 24);
     SEPPIA_TEST_EQ(draft::wide_max_tokens(true, 256), draft::k_suffix_wide_max_tokens);
 
-    draft::SuffixIndex idx;
-    std::vector<int32_t> stream;
-    for (int i = 0; i < 8; ++i) stream.push_back(300 + i);
-    for (int i = 0; i < 80; ++i) stream.push_back(2000 + i);
-    stream.push_back(9998);
-    for (int i = 0; i < 8; ++i) stream.push_back(300 + i);
-    idx.append(0, stream);
+    draft::SuffixIndex short_idx;
+    std::vector<int32_t> short_stream;
+    for (int i = 0; i < 8; ++i) short_stream.push_back(300 + i);
+    for (int i = 0; i < 100; ++i) short_stream.push_back(2000 + i);
+    short_stream.push_back(9998);
+    for (int i = 0; i < 8; ++i) short_stream.push_back(300 + i);
+    short_idx.append(0, short_stream);
 
-    aimd.on_round(16, 16);
-    aimd.on_round(32, 32);
-    SEPPIA_TEST_EQ(aimd.window_tokens(), 64);
+    draft::SuffixIndex wide_idx;
+    std::vector<int32_t> wide_stream;
+    for (int i = 0; i < 16; ++i) wide_stream.push_back(400 + i);
+    for (int i = 0; i < 100; ++i) wide_stream.push_back(3000 + i);
+    wide_stream.push_back(9997);
+    for (int i = 0; i < 16; ++i) wide_stream.push_back(400 + i);
+    wide_idx.append(0, wide_stream);
+
+    aimd.on_round(24, 24);
+    aimd.on_round(48, 48);
+    SEPPIA_TEST_EQ(aimd.window_tokens(), 96);
 
     std::array<int32_t, draft::k_suffix_wide_max_tokens> out{};
-    SEPPIA_TEST_EQ(draft::lookup_wide_suffix(idx, aimd, 64, out, 0.5f), 0);
-    SEPPIA_TEST_EQ(draft::lookup_wide_suffix(idx, aimd, 7, out, 0.0f), 0);
-    SEPPIA_TEST_EQ(draft::lookup_wide_suffix(idx, aimd, 24, out, 0.0f), 24);
-    SEPPIA_TEST_EQ(out[0], 2000);
-    SEPPIA_TEST_EQ(out[23], 2023);
-    SEPPIA_TEST_EQ(draft::lookup_wide_suffix(idx, aimd, draft::k_suffix_wide_max_tokens, out, 0.0f),
-                   64);
+    SEPPIA_TEST_EQ(draft::lookup_wide_suffix(short_idx, aimd, 64, out, 0.0f), 0);
+    SEPPIA_TEST_EQ(draft::lookup_wide_suffix(wide_idx, aimd, 64, out, 0.5f), 0);
+    SEPPIA_TEST_EQ(draft::lookup_wide_suffix(wide_idx, aimd, 15, out, 0.0f), 0);
+    SEPPIA_TEST_EQ(draft::lookup_wide_suffix(wide_idx, aimd, 24, out, 0.0f), 24);
+    SEPPIA_TEST_EQ(out[0], 3000);
+    SEPPIA_TEST_EQ(out[23], 3023);
+    SEPPIA_TEST_EQ(draft::lookup_wide_suffix(wide_idx, aimd, draft::k_suffix_wide_max_tokens, out, 0.0f),
+                   96);
 }
 
 }  // namespace
