@@ -85,13 +85,14 @@ Session::Session(models::ModelRuntime& runtime, draft::Drafter* drafter, tier::S
       store_(store),
       min_park_tokens_(std::max(0, min_park_tokens)) {}
 
-bool Session::park_checkpoint() {
+bool Session::park_checkpoint(bool warmed_prefix) {
     if (store_ == nullptr || !has_checkpoint_) return false;
     const int n = static_cast<int>(checkpoint_ids_.size());
     if (n < min_park_tokens_) return false;
 
     tier::Entry entry;
     entry.tokens = checkpoint_ids_;
+    entry.warmed_prefix = warmed_prefix;
     entry.runtime_metadata = runtime_.checkpoint_metadata();
     if (drafter_ != nullptr) {
         const std::span<const int32_t> ctx = drafter_->context_tokens();
